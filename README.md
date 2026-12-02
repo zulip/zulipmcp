@@ -12,7 +12,7 @@ Run AI agents in Zulip as @mentionable bots — or wire into any [MCP](https://m
 1. Install the package:
 
    ```bash
-   uv add zulipmcp --git https://github.com/windborne/zulipmcp.git
+   uv add git+https://github.com/windborne/zulipmcp.git
    ```
 
 2. Add a `.zuliprc` file to your project root with your Zulip bot credentials. See [Add a bot or integration](https://zulip.com/help/add-a-bot-or-integration) for instructions on making a bot. The bot type must be "generic."
