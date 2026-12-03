@@ -62,6 +62,18 @@ def test_skips_tab_indented_code():
     assert normalize_zulip_markdown(text) == text
 
 
+def test_indented_backticks_do_not_open_a_fence() -> None:
+    text = "    ```\n\nReview [**details**](https://example.org)"
+    expected = "    ```\n\nReview **[details](https://example.org)**"
+    assert normalize_zulip_markdown(text) == expected
+
+
+def test_tab_indented_tildes_do_not_close_a_fence() -> None:
+    text = "~~~\n\t~~~\n[**code**](https://example.org)\n~~~\n[**details**](https://example.org)"
+    expected = "~~~\n\t~~~\n[**code**](https://example.org)\n~~~\n**[details](https://example.org)**"
+    assert normalize_zulip_markdown(text) == expected
+
+
 def test_skips_blockquote():
     text = "paragraph\n> | h1 | h2 |\n> | --- | --- |"
     assert normalize_zulip_markdown(text) == text
