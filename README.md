@@ -9,7 +9,7 @@ Run AI agents in Zulip as @mentionable bots — or wire into any [MCP](https://m
 
 ## Quickstart
 
-1. Install the package:
+1. Install the package (run `uv init` first if you don't already have a uv project):
 
    ```bash
    uv add git+https://github.com/windborne/zulipmcp.git
