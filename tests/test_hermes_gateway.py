@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -355,6 +356,112 @@ def test_event_queue_registration_and_polling_are_plugin_owned() -> None:
     }
     assert adapter._last_event_id == 4
     assert [event.text for event in adapter.handled] == ["start"]
+
+
+def test_poll_loop_retries_failed_queue_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = _adapter()
+    client = Mock(spec=FakeEventClient)
+    client.register.side_effect = [
+        {"result": "success", "queue_id": "old", "last_event_id": 3},
+        {"result": "error", "msg": "temporary registration failure"},
+        {"result": "success", "queue_id": "new", "last_event_id": 10},
+    ]
+    client.get_events.side_effect = [
+        {"result": "error", "code": "BAD_EVENT_QUEUE_ID"},
+        {"result": "success", "events": [{"id": 11, **_stream_message()}]},
+    ]
+    adapter._event_client = client
+    monkeypatch.setattr(zulip_adapter, "POLL_RETRY_SECONDS", 0)
+
+    received: list[str] = []
+
+    async def record_message(event: FakeMessageEvent) -> None:
+        received.append(event.text)
+        adapter._stopping.set()
+
+    async def scenario() -> None:
+        await adapter._register_queue()
+        await asyncio.wait_for(adapter._poll_loop(), timeout=2)
+
+    monkeypatch.setattr(adapter, "handle_message", record_message)
+    asyncio.run(scenario())
+
+    assert client.get_events.call_args_list == [
+        call(queue_id="old", last_event_id=3),
+        call(queue_id="new", last_event_id=10),
+    ]
+    assert received == ["start"]
+
+
+def test_queue_recovery_caps_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = _adapter()
+    adapter._mark_connected()
+    register = AsyncMock(side_effect=[OSError("offline") for _ in range(6)] + [None])
+    delays: list[int] = []
+
+    async def record_delay(delay: int) -> None:
+        assert not adapter.connected
+        assert len(delays) < 6
+        delays.append(delay)
+
+    monkeypatch.setattr(adapter, "_register_queue", register)
+    monkeypatch.setattr(asyncio, "sleep", record_delay)
+
+    asyncio.run(adapter._recover_event_queue())
+
+    assert delays == [5, 10, 20, 40, 60, 60]
+    assert register.await_count == 7
+    assert adapter.connected
+
+
+def test_disconnect_cancels_queue_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = _adapter()
+    waiting = asyncio.Event()
+    register = AsyncMock(side_effect=OSError("offline"))
+
+    async def wait_for_cancellation(delay: int) -> None:
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(adapter, "_register_queue", register)
+    monkeypatch.setattr(asyncio, "sleep", wait_for_cancellation)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(adapter._recover_event_queue())
+        adapter._poll_task = task
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        await adapter.disconnect()
+        assert task.cancelled()
+
+    asyncio.run(scenario())
+    register.assert_awaited_once()
+
+
+def test_unexpected_poll_failure_marks_adapter_disconnected(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter = _adapter()
+    adapter.zuliprc = Path(__file__)
+    api = Mock()
+    api.get_profile.return_value = {"result": "success", "user_id": 99}
+    api.get_users.return_value = {"result": "success", "members": []}
+    api.get_realm_emoji.return_value = {"result": "success", "emoji": {}}
+    clients = Mock(side_effect=[FakeEventClient([]), api])
+    monkeypatch.setattr(zulip_adapter.zulip, "Client", clients)
+    monkeypatch.setattr(adapter, "_poll_loop", AsyncMock(side_effect=RuntimeError("crash")))
+
+    async def scenario() -> None:
+        assert await adapter.connect()
+        assert adapter.connected
+        task = adapter._poll_task
+        assert task is not None
+        with pytest.raises(RuntimeError, match="crash"):
+            await task
+        assert not adapter.connected
+        await adapter.disconnect()
+
+    asyncio.run(scenario())
+    assert "Zulip event polling stopped unexpectedly" in caplog.text
 
 
 def test_listening_reaction_moves_from_bot_reply_on_next_user_message() -> None:

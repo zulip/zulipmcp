@@ -37,6 +37,7 @@ DEFAULT_STOPPED_REACTION = "zzz"
 DEFAULT_DISMISS_REACTION = "stop_sign"
 DEFAULT_INITIAL_HISTORY_MESSAGES = 20
 POLL_RETRY_SECONDS = 5
+MAX_QUEUE_RETRY_SECONDS = 60
 APPROVAL_REACTIONS = {
     "thumbs_up": "once",
     "infinity": "session",
@@ -339,8 +340,19 @@ class ZulipAdapter(BasePlatformAdapter):
         self._poll_task = asyncio.create_task(
             self._poll_loop(), name="hermes-zulip-events"
         )
+        self._poll_task.add_done_callback(self._on_poll_done)
         self._mark_connected()
         return True
+
+    def _on_poll_done(self, task: asyncio.Task[None]) -> None:
+        """Report a lost poller without changing the state of a newer connection."""
+        error = None if task.cancelled() else task.exception()
+        if task is not self._poll_task:
+            return
+        self._poll_task = None
+        if not self._stopping.is_set():
+            self._mark_disconnected()
+            logger.error("Zulip event polling stopped unexpectedly", exc_info=error)
 
     async def disconnect(self) -> None:
         """Stop polling, remove the event queue, and close HTTP sessions."""
@@ -406,7 +418,7 @@ class ZulipAdapter(BasePlatformAdapter):
             except ValueError as exc:
                 if str(exc) == "BAD_EVENT_QUEUE_ID":
                     logger.warning("Zulip event queue expired; registering a new queue")
-                    await self._register_queue()
+                    await self._recover_event_queue()
                     continue
                 logger.warning("Zulip event polling failed: %s", exc)
                 await asyncio.sleep(POLL_RETRY_SECONDS)
@@ -439,6 +451,31 @@ class ZulipAdapter(BasePlatformAdapter):
                 await self._handle_message_event(event)
             elif event_type == "reaction":
                 await self._handle_reaction_event(event)
+
+    async def _recover_event_queue(self) -> None:
+        """Retry registration without polling the expired queue again."""
+        delay = POLL_RETRY_SECONDS
+        retrying = False
+        while not self._stopping.is_set():
+            try:
+                await self._register_queue()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep the gateway poller alive
+                if not retrying:
+                    self._mark_disconnected()
+                    retrying = True
+                logger.warning(
+                    "Zulip queue registration failed; retrying in %s seconds: %s",
+                    delay,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, MAX_QUEUE_RETRY_SECONDS)
+            else:
+                if retrying and not self._stopping.is_set():
+                    self._mark_connected()
+                return
 
     async def _handle_message_event(self, event: dict[str, Any]) -> None:
         message = event.get("message")
