@@ -592,6 +592,14 @@ def test_plugin_manifest_and_init_are_installable() -> None:
     assert "from .adapter import register" in init
 
 
+def test_plugin_declares_its_python_dependency() -> None:
+    root = Path(__file__).resolve().parents[1]
+    declaration = (root / "hermes_plugin/zulip/pyproject.toml").read_text(encoding="utf-8")
+
+    assert 'dependencies = ["zulipmcp"]' in declaration
+    assert "github.com/zulip/zulipmcp" in declaration
+
+
 def test_dm_and_topic_routing_tokens_round_trip_unicode() -> None:
     topic = "Kiki / deployment: café"
     thread_id = zulip_adapter._topic_thread_id(topic)
