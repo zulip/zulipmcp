@@ -1,0 +1,9 @@
+# Read by Hermes, which installs these packages into each environment it builds.
+[project]
+name = "hermes-plugin-zulip-platform"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["zulipmcp"]
+
+[tool.uv.sources]
+zulipmcp = { git = "https://github.com/zulip/zulipmcp" }

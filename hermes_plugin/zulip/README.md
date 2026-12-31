@@ -42,6 +42,11 @@ ln -s ~/zulipmcp/hermes_plugin/zulip \
 hermes plugins enable zulip-platform
 ```
 
+The plugin's `pyproject.toml` declares ZulipMCP, so Hermes installs it again
+whenever it rebuilds its Python environment, for example during an update.
+Hermes reads the declaration when the plugin is enabled. If the plugin was
+enabled before this file existed, disable and enable it once.
+
 Add the bot configuration and an explicit user allowlist to
 `~/.hermes/.env`:
 
